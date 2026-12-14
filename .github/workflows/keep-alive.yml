@@ -2,8 +2,8 @@ name: Supabase Keep-Alive
 
 on:
   schedule:
-    # Runs every 3 days at 06:00 UTC (well within Supabase's 7-day inactivity pause window)
-    - cron: '0 6 */3 * *'
+    # Runs daily at 06:00 UTC to keep Supabase active well inside its 7-day inactivity window
+    - cron: '0 6 * * *'
   workflow_dispatch: # Allows manual trigger anytime from GitHub Actions tab
 
 jobs:
@@ -11,20 +11,32 @@ jobs:
     name: Ping Supabase Database
     runs-on: ubuntu-latest
     steps:
-      - name: Send Keep-Alive Query to Supabase
+      - name: Send Keep-Alive Queries to Supabase
         run: |
           SUPABASE_URL="https://shwbvztgrxnsfnvjbiuu.supabase.co"
           SUPABASE_KEY="${{ secrets.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNod2J2enRncnhuc2ZudmpiaXV1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc3MTc2MDAsImV4cCI6MjA5MzI5MzYwMH0.BP2sLaCdytXG0n9ANljD_Pdw_Ar8a8DkSedcBDjBee8' }}"
 
-          echo "Pinging Supabase database to maintain active status..."
-          RESPONSE_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-            -H "apikey: $SUPABASE_KEY" \
-            -H "Authorization: Bearer $SUPABASE_KEY" \
-            "$SUPABASE_URL/rest/v1/jobs?select=id&limit=1")
+          ping_endpoint() {
+            local label="$1"
+            local path="$2"
+            local code
+            code=$(curl -sS --retry 2 --max-time 15 -o /dev/null -w "%{http_code}" \
+              -H "apikey: $SUPABASE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_KEY" \
+              -H "Cache-Control: no-cache" \
+              "$SUPABASE_URL/$path") || {
+                echo "Error: $label request failed (curl error)."
+                return 1
+              }
+            echo "$label response code: $code"
+            if [ "$code" -lt 200 ] || [ "$code" -ge 500 ]; then
+              echo "Error: $label returned HTTP $code."
+              return 1
+            fi
+          }
 
-          echo "Supabase response code: $RESPONSE_CODE"
-          if [ "$RESPONSE_CODE" -ge 200 ] && [ "$RESPONSE_CODE" -lt 500 ]; then
-            echo "Successfully pinged Supabase. Database is active and will not auto-pause."
-          else
-            echo "Warning: Received HTTP $RESPONSE_CODE from Supabase."
-          fi
+          echo "Pinging Supabase REST and Auth services..."
+          ping_endpoint "REST (jobs)" "rest/v1/jobs?select=id&limit=1"
+          ping_endpoint "REST (companies)" "rest/v1/companies?select=id&limit=1"
+          ping_endpoint "Auth (health)" "auth/v1/health"
+          echo "Successfully pinged Supabase. Database and Auth are active."
